@@ -1,0 +1,69 @@
+---
+title: "DaisyTube .env: all required environment variables"
+description: "Reference for all six environment variables that control companion authentication, local database encryption, and optional Appwrite cloud sync in DaisyTube."
+---
+
+DaisyTube reads its runtime configuration from a `.env` file located in the `tauri-app/` directory. Two variables are required for every install: one authenticates the companion sidecar and one encrypts the local subscription database. The remaining four connect DaisyTube to an Appwrite backend for cross-device cloud sync — you can omit those entirely if you only need local-only mode.
+
+## Complete `.env` template
+
+Create this file at `tauri-app/.env` and fill in your values before running the app:
+
+```env
+VITE_APPWRITE_ENDPOINT=https://your-appwrite-instance.com/v1
+VITE_APPWRITE_PROJECT_ID=your-project-id
+VITE_APPWRITE_PROJECT_NAME=your-project-name
+VITE_APPWRITE_BUCKET_ID=your-bucket-id
+VITE_COMPANION_SECRET_KEY=your-companion-secret
+VITE_RXDB_PASSWORD=your-encryption-password
+```
+
+<Note>
+  Cloud sync (the four `VITE_APPWRITE_*` variables) is optional. DaisyTube works in local-only mode without an Appwrite account — subscriptions are stored and encrypted on your device.
+</Note>
+
+## Variable reference
+
+### Companion authentication
+
+<ParamField path="VITE_COMPANION_SECRET_KEY" type="string" required>
+  Authentication key passed to the Invidious Companion sidecar as `SERVER_SECRET_KEY` when the process starts. The companion refuses requests that do not include this key, preventing other local processes from using your companion instance. This variable is required even in local-only mode — the app will throw an error on startup if it is missing.
+</ParamField>
+
+### Local database
+
+<ParamField path="VITE_RXDB_PASSWORD" type="string" required>
+  Encryption password for the local RxDB database (IndexedDB backend). DaisyTube encrypts the `channelId`, `channelName`, and `channelThumbnail` fields of every subscription record using CryptoJS with this password.
+</ParamField>
+
+<Warning>
+  If you change `VITE_RXDB_PASSWORD` after subscriptions have been saved, RxDB will detect a password mismatch on the next launch and **delete the existing database** before recreating it. All locally stored subscriptions will be lost. If cloud sync is enabled, they can be re-pulled from Appwrite; otherwise the loss is permanent.
+</Warning>
+
+### Appwrite cloud sync (optional)
+
+All four variables below are required together if you want cloud sync. Leave them all unset to run in local-only mode.
+
+<ParamField path="VITE_APPWRITE_ENDPOINT" type="string">
+  The base URL of your Appwrite server, including the `/v1` path suffix. For Appwrite Cloud this looks like `https://cloud.appwrite.io/v1`. For self-hosted instances, use the public URL of your server.
+</ParamField>
+
+<ParamField path="VITE_APPWRITE_PROJECT_ID" type="string">
+  The unique ID of your Appwrite project. You can find this in the Appwrite Console under **Settings → General**.
+</ParamField>
+
+<ParamField path="VITE_APPWRITE_PROJECT_NAME" type="string">
+  The display name of your Appwrite project. This value is used to identify the project in client configuration and must match the name set in your Appwrite Console.
+</ParamField>
+
+<ParamField path="VITE_APPWRITE_BUCKET_ID" type="string">
+  The ID of the Appwrite Storage bucket used for user avatar uploads. Create a bucket in the Appwrite Console under **Storage**, then paste its ID here. Each user's avatar is stored as a file with the user's ID as the file ID, so only one avatar per account is kept.
+</ParamField>
+
+## How cloud sync works
+
+When a user signs in through the DaisyTube auth modal, subscriptions sync bidirectionally between the local RxDB database and an Appwrite `subscriptions` collection in a database named `daisytube`. Local additions are pushed to Appwrite; cloud additions are pulled to the local store. Deletions use a soft-delete flag to avoid re-sync conflicts on the next launch.
+
+<Info>
+  The Appwrite database and collection are expected to already exist with the ID `daisytube` and collection name `subscriptions`. DaisyTube does not create these resources automatically — set them up in your Appwrite Console before enabling cloud sync.
+</Info>

@@ -1,0 +1,141 @@
+---
+title: "Sync DaisyTube subscriptions across devices with Appwrite"
+description: "Bidirectional subscription sync across devices via Appwrite email/password auth, with soft-delete conflict resolution and per-user avatar storage."
+---
+
+DaisyTube offers optional cloud sync powered by [Appwrite](https://appwrite.io/). When you sign in, your subscriptions are synced bidirectionally between the local RxDB database and an Appwrite cloud collection, so your subscription list is available on every device where you log in. The app works fully offline without an account — cloud sync is entirely optional.
+
+<Note>
+  Cloud sync requires a running Appwrite instance and the four `VITE_APPWRITE_*` environment variables to be set. The app works in local-only mode without them. See the [Configuration](/configuration) page for details.
+</Note>
+
+## Authentication
+
+Account management is handled by the `AuthModal` component, which calls the following functions from `appwrite.ts`.
+
+<Tabs>
+  <Tab title="Sign up">
+    Creates a new Appwrite account and immediately starts a session.
+
+    ```typescript
+    await account.create(ID.unique(), email, password, name);
+    await account.createEmailPasswordSession(email, password);
+    ```
+
+    After signup, `syncSubscriptions` is called automatically to push any existing local subscriptions to the cloud.
+  </Tab>
+  <Tab title="Log in">
+    Creates an email/password session for an existing account.
+
+    ```typescript
+    await account.createEmailPasswordSession(email, password);
+    return account.get();
+    ```
+
+    Sync runs immediately after a successful login.
+  </Tab>
+  <Tab title="Log out">
+    Deletes the current session. Local subscriptions are not affected.
+
+    ```typescript
+    await account.deleteSession("current");
+    ```
+  </Tab>
+</Tabs>
+
+On app startup, `getSession()` is called to restore any active session. If a session is found, sync runs automatically in the background.
+
+## Bidirectional sync logic
+
+The `syncSubscriptions(userId)` function in `sync.ts` performs a three-pass merge between local RxDB and the Appwrite cloud collection.
+
+<Steps>
+  <Step title="Push local additions to cloud">
+    Every local subscription with `isDeleted: false` that does not have a matching `channelId` in the cloud collection is created as a new Appwrite document.
+
+    ```typescript
+    // Local active subs not yet in cloud → push
+    for (const ls of localActiveSubs) {
+      if (!cloudByChannel.has(ls.channelId)) {
+        await addCloudSubscription(ls.channelId, ls.channelName, ls.channelThumbnail, userId);
+      }
+    }
+    ```
+  </Step>
+  <Step title="Delete cloud records for soft-deleted local subs">
+    Any cloud document whose `channelId` matches a locally soft-deleted subscription is permanently deleted from Appwrite.
+
+    ```typescript
+    // Locally deleted subs → remove from cloud
+    for (const ls of localDeletedSubs) {
+      const cloudDoc = cloudByChannel.get(ls.channelId);
+      if (cloudDoc) {
+        await deleteCloudSubscription(cloudDoc.$id);
+      }
+    }
+    ```
+  </Step>
+  <Step title="Pull cloud additions to local">
+    Any cloud subscription whose `channelId` is absent from both the local active set and the local deleted set is upserted into the local RxDB collection with `isDeleted: false`.
+
+    ```typescript
+    // Cloud subs not in local (and not previously deleted) → pull
+    for (const cs of cloudSubs) {
+      if (!localActiveByChannel.has(cs.channelId) &&
+          !localDeletedSubs.some((d) => d.channelId === cs.channelId)) {
+        await db.subscriptions.upsert({ id: cs.channelId, ...cs, isDeleted: false });
+      }
+    }
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+  Sync does not re-add a cloud subscription if it was previously unsubscribed locally (soft-deleted). The local soft-delete record acts as a tombstone that prevents the cloud copy from being re-pulled on future syncs.
+</Warning>
+
+## Appwrite database structure
+
+| Property | Value |
+|---|---|
+| Database ID | `daisytube` |
+| Collection | `subscriptions` |
+| Document fields | `channelId`, `channelName`, `channelThumbnail` |
+| Permissions | Read, update, delete scoped to the owning user |
+
+Documents are created with per-user permissions so that each account can only access its own subscriptions.
+
+## Avatar upload
+
+The `AuthModal` component allows users to upload a profile picture. Avatars are stored in Appwrite Storage.
+
+<AccordionGroup>
+  <Accordion title="How avatar storage works">
+    Each user has at most one avatar file. The file is stored using the user's `$id` as the file ID, which makes uploads idempotent:
+
+    ```typescript
+    // Delete old avatar if present, then upload new one
+    await storage.deleteFile(AVATARS_BUCKET, userId);
+    await storage.createFile(AVATARS_BUCKET, userId, file, [
+      Permission.read(Role.any()),
+      Permission.update(Role.user(userId)),
+      Permission.delete(Role.user(userId)),
+    ]);
+    ```
+
+    The resulting public URL follows the pattern:
+
+    ```
+    {VITE_APPWRITE_ENDPOINT}/storage/buckets/{bucketId}/files/{userId}/view
+        ?project={VITE_APPWRITE_PROJECT_ID}
+    ```
+  </Accordion>
+  <Accordion title="When is sync triggered?">
+    Sync runs automatically in two situations:
+
+    - **On login or signup** — `handleAuth` in `App.tsx` calls `syncSubscriptions(u.$id)` immediately after a successful authentication.
+    - **On app startup** — if `getSession()` returns a valid session, sync runs in the background during the initial render.
+
+    There is no automatic periodic sync. You can trigger a manual sync by logging out and logging back in.
+  </Accordion>
+</AccordionGroup>

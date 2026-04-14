@@ -1,0 +1,104 @@
+---
+title: "DaisyTube architecture: Tauri, React, and Rust layers"
+description: "How the React webview, Rust backend, Invidious Companion sidecar, and encrypted local database work together to deliver privacy-respecting video playback."
+---
+
+DaisyTube is built as a multi-layer desktop application on Tauri 2. The React frontend runs inside a platform webview and communicates with a Rust backend exclusively through Tauri's IPC bridge — no outbound HTTP ever leaves the webview directly. A bundled Invidious Companion sidecar process runs locally on port 8282 and handles DASH manifest generation. All subscription data is stored in an encrypted local-first database, with optional bidirectional sync to an Appwrite cloud backend.
+
+## Layers
+
+The application is composed of four distinct layers that interact in a controlled, unidirectional way for all network traffic.
+
+**React frontend (webview)**
+
+The UI is a React 19 single-page application using React Router 7. It renders inside the platform's native webview (WebKit on macOS/Linux, WebView2 on Windows). All YouTube API calls are routed through Tauri IPC commands to the Rust backend. Video segments are fetched via the custom `stream://` URI scheme, which is also handled in Rust.
+
+**Rust backend**
+
+The Rust layer (`src-tauri/src/lib.rs`) exposes two Tauri commands — `proxy_fetch` and `proxy_request` — and registers the `stream://` URI scheme protocol handler. It uses `reqwest` for all outbound HTTP, forwarding `Range` headers for seeking support. This ensures every network request goes through the Rust process, never from the webview's JavaScript context.
+
+**Invidious Companion sidecar**
+
+A forked [invidious-companion](https://github.com/iv-org/invidious-companion) server (Hono + Deno) is compiled to a native binary and bundled with the app. It auto-launches at startup on `localhost:8282` and exposes the DASH manifest API that the frontend consumes.
+
+**Local encrypted database**
+
+Subscriptions are stored in RxDB 17 backed by IndexedDB (Dexie). Sensitive fields are encrypted with CryptoJS. An optional Appwrite integration provides cloud authentication and bidirectional sync.
+
+## Architecture diagram
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  React webview (React 19 + React Router 7)                  │
+│  /  →  HomePage        /search?q=  →  SearchPage            │
+│  /watch/:videoId  →  VideoPlayer                            │
+│                                                             │
+│  YouTube API calls ──► Tauri IPC (proxy_request)           │
+│  Video segments  ──►  stream://localhost/{encoded-url}      │
+│  DASH manifest   ──►  http://localhost:8282/companion/...   │
+└──────────────┬──────────────────────────────────────────────┘
+               │ Tauri IPC / URI scheme
+┌──────────────▼──────────────────────────────────────────────┐
+│  Rust backend (lib.rs)                                      │
+│  proxy_fetch  ──►  reqwest::get                             │
+│  proxy_request ──► reqwest (GET/POST/PUT/DELETE/PATCH/HEAD) │
+│  stream:// handler ──► reqwest + Range header forward       │
+└──────────────┬──────────────────────────────────────────────┘
+               │ HTTP
+┌──────────────▼──────────────────────────────────────────────┐
+│  Invidious Companion sidecar (Hono + Deno, port 8282)       │
+│  GET /companion/api/manifest/dash/id/{videoId}?local=true   │
+│  GET /healthz                                               │
+└─────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────┐
+│  RxDB (IndexedDB)  ←  CryptoJS encryption  ←  AJV validate │
+│  daisy_invidious_db / subscriptions collection              │
+└─────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────┐
+│  Appwrite (optional)                                        │
+│  Auth + bidirectional subscription sync                     │
+└─────────────────────────────────────────────────────────────┘
+```
+
+## Route structure
+
+| Route | Component | Purpose |
+|---|---|---|
+| `/` | `HomePage` | Subscription feed — aggregates latest videos from all subscribed channels |
+| `/search?q=` | `SearchPage` | Search results via the Innertube client |
+| `/watch/:videoId` | `VideoPlayer` | DASH player with SponsorBlock and custom controls |
+
+All three routes share a `Layout` component that mounts the navbar, sidebar, and auth modal. The companion sidecar is started in a `useEffect` inside `Layout` and killed on unmount.
+
+## Key architectural decisions
+
+<AccordionGroup>
+  <Accordion title="All outbound HTTP goes through Rust">
+    The webview's JavaScript context never makes direct `fetch` or `XMLHttpRequest` calls to external URLs. The `tauriFetch` function in `api.ts` intercepts all Innertube requests and forwards them to the `proxy_request` Tauri command. This keeps network traffic auditable in one place and avoids browser-imposed CORS restrictions.
+  </Accordion>
+  <Accordion title="stream:// custom URI scheme for video segments">
+    dash.js requests video and audio segments using URLs rewritten to `stream://localhost/{url-encoded-youtube-cdn-url}`. The Rust handler decodes the URL, forwards the `Range` header, and streams the bytes back to the webview. This allows full seeking without any intermediate buffering and sidesteps the webview's same-origin restrictions on YouTube CDN URLs.
+  </Accordion>
+  <Accordion title="Encrypted local-first storage">
+    Subscription data is stored in RxDB with CryptoJS encryption on the `channelId`, `channelName`, and `channelThumbnail` fields. The database functions entirely offline; Appwrite sync is additive and optional. Encrypted fields cannot be used in RxDB query selectors — lookups use the primary key or in-memory filtering.
+  </Accordion>
+  <Accordion title="Optional cloud sync">
+    When signed in via Appwrite, subscriptions sync bidirectionally. Deletions use a soft-delete `isDeleted` flag to prevent re-sync conflicts. The local database is always the source of truth; cloud state is reconciled on login.
+  </Accordion>
+</AccordionGroup>
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="Companion sidecar" icon="server" href="/architecture/companion-sidecar">
+    How the Invidious Companion binary is bundled, launched, and health-checked.
+  </Card>
+  <Card title="stream:// protocol" icon="video" href="/architecture/stream-protocol">
+    How the custom Rust URI scheme proxies video segments with Range header support.
+  </Card>
+  <Card title="Database" icon="database" href="/architecture/database">
+    RxDB schema, CryptoJS encryption layers, and the singleton database pattern.
+  </Card>
+</CardGroup>

@@ -1,0 +1,88 @@
+---
+title: "Manage channel subscriptions and your DaisyTube feed"
+description: "Subscribe to YouTube channels, browse a chronological feed of their latest videos, and store everything locally in an encrypted RxDB database."
+---
+
+DaisyTube lets you subscribe to any YouTube channel and aggregates their latest uploads into a single feed on the home page. All subscription data is stored locally on your device in an encrypted RxDB database backed by IndexedDB — no account is required to use subscriptions. An optional cloud sync layer (powered by Appwrite) is available if you want your subscriptions to follow you across devices.
+
+## Subscribing and unsubscribing
+
+Subscriptions are managed from the `Sidebar` component, which is always visible on large screens and accessible via the drawer toggle on smaller screens.
+
+<Steps>
+  <Step title="Open the channel">
+    Navigate to any video and click the channel name, or search for a channel name directly. The channel page lists the channel's most recent uploads.
+  </Step>
+  <Step title="Subscribe">
+    Click the **Subscribe** button next to the channel name in the Sidebar. The app writes a new document to the local `subscriptions` RxDB collection with `isDeleted: false`.
+  </Step>
+  <Step title="Unsubscribe">
+    Click **Unsubscribe** in the Sidebar. The app performs a soft-delete by setting `isDeleted: true` on the existing document rather than removing it. This preserves the record for cloud sync conflict resolution.
+  </Step>
+</Steps>
+
+<Note>
+  Because the `channelId`, `channelName`, and `channelThumbnail` fields are encrypted at rest, they cannot be queried with RxDB selectors. The app loads all subscriptions into memory and filters them there.
+</Note>
+
+## Subscription feed
+
+The `HomePage` component aggregates the latest videos from all subscribed channels into a chronological feed.
+
+- Fetches the **latest 10 videos** per channel in parallel using `Promise.allSettled`.
+- Sorts the combined list by `publishedText` (e.g. "2 hours ago", "3 days ago") from newest to oldest.
+- Failed channel fetches are silently dropped — the rest of the feed still loads.
+
+A progress counter shows `done/total` channels while the feed is loading.
+
+### Feed caching
+
+The feed is persisted to `localStorage` under the key `daisytube_feed_cache`. On startup, the cached feed is displayed immediately while a fresh fetch runs in the background. The cache stores both the video list and the timestamp of the last refresh.
+
+```typescript
+const FEED_CACHE_KEY = "daisytube_feed_cache";
+// { videos: VideoResult[], time: string (ISO 8601) }
+```
+
+<Tip>
+  Click **Refresh** on the home page to force a new fetch from all subscribed channels. The button is disabled while a fetch is in progress.
+</Tip>
+
+## Local encrypted storage
+
+Subscriptions are stored in RxDB using the Dexie (IndexedDB) storage adapter. Sensitive fields are encrypted at rest using the CryptoJS plugin.
+
+| Layer | Technology |
+|---|---|
+| ORM | RxDB 17 |
+| Storage backend | IndexedDB via Dexie |
+| Encryption | CryptoJS (key from `VITE_RXDB_PASSWORD`) |
+| Schema validation | AJV |
+
+Encrypted fields: `channelId`, `channelName`, `channelThumbnail`.
+
+<Warning>
+  If the database is opened with a different `VITE_RXDB_PASSWORD` than the one used to create it, RxDB will detect the mismatch, drop the existing database, and recreate it. All local subscriptions will be lost unless they have been synced to the cloud.
+</Warning>
+
+## Subscription type
+
+<ResponseField name="id" type="string" required>
+  Primary key. Set to the channel ID so that upserts are idempotent.
+</ResponseField>
+
+<ResponseField name="channelId" type="string" required>
+  YouTube channel ID (e.g. `UCxxxxxx`). Encrypted at rest.
+</ResponseField>
+
+<ResponseField name="channelName" type="string" required>
+  Display name of the channel. Encrypted at rest.
+</ResponseField>
+
+<ResponseField name="channelThumbnail" type="string" required>
+  URL of the channel avatar image. Encrypted at rest.
+</ResponseField>
+
+<ResponseField name="isDeleted" type="boolean" required>
+  Soft-delete flag. `true` means the user has unsubscribed. Records with `isDeleted: true` are excluded from the feed and the Sidebar list but are retained for cloud sync conflict resolution.
+</ResponseField>

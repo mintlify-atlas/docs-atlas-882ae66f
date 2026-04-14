@@ -1,0 +1,54 @@
+---
+title: "DaisyTube: privacy-respecting YouTube desktop client"
+description: "DaisyTube is a privacy-first YouTube desktop app built with Tauri 2 and React 19. Watch ad-free, store subscriptions encrypted locally, and sync via Appwrite."
+---
+
+DaisyTube is a privacy-respecting YouTube desktop client that lets you search, watch, and subscribe to YouTube channels without tracking or ads. Built on Tauri 2 (Rust) and React 19 (TypeScript), it bundles its own Invidious Companion sidecar to fetch video manifests, then proxies all video segments through a custom `stream://` protocol handler in Rust — keeping your viewing activity private.
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Install prerequisites, build the companion, and run DaisyTube in minutes
+  </Card>
+  <Card title="Configuration" icon="gear" href="/configuration">
+    Set up environment variables for Appwrite, encryption, and companion auth
+  </Card>
+  <Card title="Video Playback" icon="play" href="/features/video-playback">
+    DASH adaptive streaming, custom controls, and Picture-in-Picture
+  </Card>
+  <Card title="Subscriptions" icon="rss" href="/features/subscriptions">
+    Subscribe to channels, browse your feed, and manage local encrypted data
+  </Card>
+  <Card title="SponsorBlock" icon="shield" href="/features/sponsorblock">
+    Auto-skip sponsors, intros, and outros with privacy-preserving lookups
+  </Card>
+  <Card title="Cloud Sync" icon="cloud" href="/features/cloud-sync">
+    Sync subscriptions across devices via Appwrite with bidirectional conflict resolution
+  </Card>
+</CardGroup>
+
+## What makes DaisyTube different
+
+DaisyTube is not a web wrapper. Every network request to YouTube goes through the Rust backend — either via the `proxy_request` Tauri command or the `stream://` URI scheme — so the webview never talks to YouTube directly. This gives you:
+
+- **No ads or tracking pixels** — all traffic is routed through your own process
+- **Encrypted local storage** — channel IDs, names, and thumbnails are encrypted at rest using CryptoJS with a password you control
+- **SponsorBlock with hash-prefix privacy** — only the first 4 characters of a SHA-256 hash are sent to the SponsorBlock API
+- **Optional cloud sync** — sign in with Appwrite to sync subscriptions across devices; local-only mode works without an account
+
+## Tech stack at a glance
+
+| Layer | Technology |
+|---|---|
+| Desktop framework | Tauri 2 (Rust) |
+| Frontend | React 19 + TypeScript 5.8 |
+| Build tool | Vite 7 |
+| UI | daisyUI 5 + Tailwind CSS 4 |
+| Video player | dash.js 5 |
+| YouTube API | youtubei.js 17 |
+| Local database | RxDB 17 + IndexedDB + CryptoJS |
+| Cloud backend | Appwrite |
+| Companion server | Deno + Hono |
+
+## License
+
+DaisyTube is released under the [GNU GPLv3](https://github.com/rheactdev/daisy-invidious/blob/main/LICENSE).

@@ -1,0 +1,143 @@
+---
+title: "DaisyTube offline database: RxDB with CryptoJS encryption"
+description: "RxDB 17 backed by IndexedDB with CryptoJS field-level encryption and AJV validation for offline-first subscription storage in DaisyTube."
+---
+
+DaisyTube stores channel subscriptions in a local encrypted database so they are available entirely offline without requiring a cloud account. The storage stack layers RxDB 17 on top of IndexedDB via Dexie, wraps it with schema validation, and then wraps that with field-level CryptoJS encryption. Sensitive fields — channel ID, name, and thumbnail URL — are encrypted at rest using a password from the app's environment configuration.
+
+## Storage stack
+
+The storage pipeline is composed by wrapping adapters from the outermost encryption layer down to the raw IndexedDB adapter:
+
+```typescript db.ts
+const storage = wrappedKeyEncryptionCryptoJsStorage({
+  storage: wrappedValidateAjvStorage({ storage: getRxStorageDexie() }),
+});
+```
+
+| Layer | Package | Role |
+|---|---|---|
+| `wrappedKeyEncryptionCryptoJsStorage` | `rxdb/plugins/encryption-crypto-js` | Encrypts/decrypts fields listed in `encrypted` using CryptoJS AES |
+| `wrappedValidateAjvStorage` | `rxdb/plugins/validate-ajv` | Validates documents against the JSON schema before writes |
+| `getRxStorageDexie` | `rxdb/plugins/storage-dexie` | Persists data in IndexedDB via the Dexie.js adapter |
+
+The database is created with `createRxDatabase` using the name `daisy_invidious_db` and the password read from `VITE_RXDB_PASSWORD`.
+
+## Subscription schema
+
+The `subscriptions` collection has schema version `0`. The `id` field is the primary key and has a maximum length of 100 characters to satisfy RxDB's indexing requirements. Three fields are declared in the `encrypted` array and their values are opaque ciphertext on disk.
+
+```typescript db.ts
+export interface Subscription {
+  id: string;
+  channelId: string;
+  channelName: string;
+  channelThumbnail: string;
+  isDeleted: boolean;
+}
+
+const subscriptionSchema = {
+  version: 0,
+  primaryKey: "id",
+  type: "object" as const,
+  properties: {
+    id: { type: "string", maxLength: 100 },
+    channelId: { type: "string" },
+    channelName: { type: "string" },
+    channelThumbnail: { type: "string" },
+    isDeleted: { type: "boolean" },
+  },
+  required: ["id", "channelId", "channelName", "channelThumbnail", "isDeleted"],
+  encrypted: ["channelId", "channelName", "channelThumbnail"],
+};
+```
+
+### Field reference
+
+| Field | Type | Encrypted | Notes |
+|---|---|---|---|
+| `id` | string (primary key) | No | `maxLength: 100` required by RxDB for indexed primary keys |
+| `channelId` | string | Yes | YouTube channel ID (e.g. `UCxxxxxx`) |
+| `channelName` | string | Yes | Display name of the channel |
+| `channelThumbnail` | string | Yes | URL of the channel avatar image |
+| `isDeleted` | boolean | No | Soft-delete flag; used to prevent re-sync conflicts with Appwrite |
+
+<Warning>
+  Encrypted fields (`channelId`, `channelName`, `channelThumbnail`) cannot be used in RxDB query selectors. Their on-disk values are ciphertext, so index-based lookups against them return no results. Queries that need to filter by channel must use the primary key (`id`) or load all documents and filter in memory.
+</Warning>
+
+## `getDatabase()` singleton
+
+The database instance is created once and cached behind a module-level promise. Subsequent calls to `getDatabase()` return the same `Promise` without creating a second database instance.
+
+```typescript db.ts
+let dbPromise: Promise<RxDatabase<DatabaseCollections>> | null = null;
+
+export function getDatabase(): Promise<RxDatabase<DatabaseCollections>> {
+  if (!dbPromise) {
+    dbPromise = createDb();
+  }
+  return dbPromise;
+}
+```
+
+This pattern is safe for concurrent callers: if two components call `getDatabase()` simultaneously before the first promise resolves, they both receive the same promise and the database is only created once.
+
+## Password mismatch handling
+
+If `VITE_RXDB_PASSWORD` changes between app runs, RxDB throws an error on open because the existing data was encrypted with a different key. `createDb()` catches this specific error, deletes the old database entirely, and creates a fresh one:
+
+```typescript db.ts
+async function createDb(): Promise<RxDatabase<DatabaseCollections>> {
+  try {
+    const db = await createRxDatabase<DatabaseCollections>({
+      name: DB_NAME,
+      storage,
+      password: DB_PASSWORD,
+      ignoreDuplicate: true,
+    });
+    await db.addCollections({
+      subscriptions: { schema: subscriptionSchema },
+    });
+    return db;
+  } catch (e: unknown) {
+    if (e instanceof Error && e.message.includes("different password")) {
+      console.warn("RxDB password mismatch — removing old database and recreating");
+      await removeRxDatabase(DB_NAME, storage);
+      const db = await createRxDatabase<DatabaseCollections>({
+        name: DB_NAME,
+        storage,
+        password: DB_PASSWORD,
+        ignoreDuplicate: true,
+      });
+      await db.addCollections({
+        subscriptions: { schema: subscriptionSchema },
+      });
+      return db;
+    }
+    throw e;
+  }
+}
+```
+
+<Warning>
+  A password mismatch causes **all subscription data to be lost**. There is no migration path because the old data cannot be decrypted without the original password. Keep `VITE_RXDB_PASSWORD` stable across builds.
+</Warning>
+
+## Querying subscriptions
+
+Because encrypted fields cannot be queried by RxDB, the app queries by `isDeleted` (which is unencrypted) and performs any channel-specific filtering in memory after decryption. For example, the `HomePage` component subscribes reactively to all non-deleted subscriptions:
+
+```typescript App.tsx
+db.subscriptions
+  .find({ selector: { isDeleted: false } })
+  .$.subscribe((docs) => {
+    setSubs(docs.map((d) => d.toMutableJSON()));
+  });
+```
+
+After `toMutableJSON()` is called, all fields including the encrypted ones are available in plaintext for in-memory use.
+
+<Tip>
+  The `isDeleted` soft-delete flag is intentionally left unencrypted so it can be used as a query selector. Documents are never physically removed; they are marked deleted and excluded from queries, which allows Appwrite sync to detect and replicate deletion events.
+</Tip>

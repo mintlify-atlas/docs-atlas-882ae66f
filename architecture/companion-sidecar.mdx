@@ -1,0 +1,140 @@
+---
+title: "Invidious Companion sidecar: bundling and lifecycle"
+description: "How the Invidious Companion binary is bundled with Tauri, auto-launched at startup, health-checked on port 8282, and shut down cleanly on exit."
+---
+
+DaisyTube bundles a forked [invidious-companion](https://github.com/iv-org/invidious-companion) server as a native binary sidecar alongside the main application. This companion is a Hono + Deno HTTP server that talks to YouTube on behalf of the app, generating DASH manifests that the video player consumes. It starts automatically when the app opens and is killed when the app closes — the user never needs to manage it manually.
+
+## What the companion does
+
+The companion server exposes two endpoints the app depends on:
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /companion/api/manifest/dash/id/{videoId}?local=true` | Returns a DASH XML manifest for the given video ID |
+| `GET /healthz` | Health check — returns a non-empty string when the server is ready |
+
+Internally the companion uses [youtubei.js](https://github.com/LuanRT/YouTube.js) to fetch video metadata and streaming URLs from YouTube, then assembles a DASH manifest the frontend's dash.js player can parse. The `local=true` query parameter instructs the companion to embed the segment URLs directly rather than proxying them, so they can be intercepted by the `stream://` protocol handler in Rust.
+
+## Bundling
+
+The companion binary is declared in `tauri.conf.json` under `bundle.externalBin`:
+
+```json tauri.conf.json
+{
+  "bundle": {
+    "externalBin": [
+      "binaries/invidious-companion"
+    ]
+  }
+}
+```
+
+Tauri appends the current target triple to the filename at build time (e.g. `invidious-companion-aarch64-apple-darwin`). To build the binary from source:
+
+```bash
+cd invidious-companion
+deno task compile
+cp invidious-companion \
+  ../tauri-app/src-tauri/binaries/invidious-companion-$(rustc -vV | grep host | cut -d' ' -f2)
+```
+
+<Note>
+  The binary must exist in `src-tauri/binaries/` before running `pnpm tauri build` or `pnpm tauri dev`. Tauri will fail at startup if the sidecar binary is missing.
+</Note>
+
+## Startup sequence
+
+The companion is launched from `src/companion.ts` inside a `useEffect` in the `Layout` component. The startup sequence is:
+
+<Steps>
+  <Step title="Read the secret key">
+    `startCompanion()` reads `VITE_COMPANION_SECRET_KEY` from the Vite environment. If the variable is missing, an error is thrown immediately before any process is spawned.
+  </Step>
+  <Step title="Spawn the sidecar process">
+    `Command.sidecar()` from `@tauri-apps/plugin-shell` creates a managed child process. The `SERVER_SECRET_KEY` environment variable is passed to the companion so it can authenticate internal requests.
+
+    ```typescript companion.ts
+    const command = Command.sidecar("binaries/invidious-companion", [], {
+      env: {
+        SERVER_SECRET_KEY: secretKey,
+      },
+    });
+
+    command.stdout.on("data", (line) => {
+      console.log("[companion]", line);
+    });
+
+    command.stderr.on("data", (line) => {
+      console.error("[companion]", line);
+    });
+
+    const child = await command.spawn();
+    companionProcess = child;
+    ```
+  </Step>
+  <Step title="Poll the health check endpoint">
+    `waitForReady()` calls the Rust `proxy_fetch` command to `GET http://localhost:8282/healthz` up to 30 times, waiting 1 second between each attempt. On the first successful (non-empty) response the function returns and the app proceeds.
+
+    ```typescript companion.ts
+    async function waitForReady(): Promise<void> {
+      const maxAttempts = 30;
+      for (let i = 0; i < maxAttempts; i++) {
+        try {
+          const result = await invoke<string>("proxy_fetch", {
+            url: `${COMPANION_BASE}/healthz`,
+          });
+          if (result) {
+            console.log("[companion] ready on port", COMPANION_PORT);
+            return;
+          }
+        } catch {
+          // not ready yet
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      throw new Error("Companion failed to start within 30 seconds");
+    }
+    ```
+  </Step>
+  <Step title="App is ready">
+    Once `waitForReady()` resolves, the companion is accepting requests. The video player can now request DASH manifests via `getDashManifestUrl()`.
+  </Step>
+</Steps>
+
+<Warning>
+  If the companion does not respond within 30 seconds, `waitForReady()` throws an error. Video playback will not work. Check that `VITE_COMPANION_SECRET_KEY` is set and that port 8282 is not occupied by another process.
+</Warning>
+
+## DASH manifest URL helper
+
+`getDashManifestUrl()` constructs the full manifest URL for a given video ID:
+
+```typescript companion.ts
+const COMPANION_PORT = 8282;
+const COMPANION_BASE = `http://localhost:${COMPANION_PORT}`;
+
+export function getDashManifestUrl(videoId: string): string {
+  return `${COMPANION_BASE}/companion/api/manifest/dash/id/${videoId}?local=true`;
+}
+```
+
+This URL is passed directly to `getVideoDetails()` in `api.ts` and then handed to dash.js as the `MPD` source.
+
+## Shutdown
+
+`stopCompanion()` kills the child process and clears the reference. It is called from the `Layout` cleanup effect when the component unmounts (i.e., when the app window closes):
+
+```typescript companion.ts
+export async function stopCompanion(): Promise<void> {
+  if (companionProcess) {
+    await companionProcess.kill();
+    companionProcess = null;
+    console.log("[companion] stopped");
+  }
+}
+```
+
+<Tip>
+  `startCompanion()` is idempotent — it checks `companionProcess` before spawning and returns early if a process is already running. This prevents duplicate processes if the `Layout` component remounts.
+</Tip>

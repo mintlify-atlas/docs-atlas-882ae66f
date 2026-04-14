@@ -1,80 +1,89 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: "Install prerequisites and run DaisyTube in dev mode"
+description: "Install prerequisites, build the Invidious Companion binary, configure your environment, and launch DaisyTube in development mode in four steps."
 ---
 
-## Get started in three steps
+Getting DaisyTube running requires four steps: installing system prerequisites, setting up environment variables, compiling the Invidious Companion sidecar binary, then starting the app with `pnpm tauri dev`. The entire process takes about 10–15 minutes on a typical machine.
 
-Get your documentation site running locally and make your first customization.
+## Prerequisites
 
-### Step 1: Set up your local environment
+Before you begin, install the following tools:
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
-
-### Step 2: Deploy your changes
-
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
-
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
-
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
-
-### Step 3: Go live
-
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
-
-## Next steps
-
-Now that you have your docs running, explore these key features:
-
-<CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
-</CardGroup>
+- **[Node.js 20+](https://nodejs.org/)** — JavaScript runtime
+- **[pnpm 9+](https://pnpm.io/)** — Package manager (`npm install -g pnpm`)
+- **[Rust (latest stable)](https://rustup.rs/)** — Required by Tauri for the native backend
+- **[Deno](https://deno.com/)** — Required to compile the Invidious Companion binary
+- **Platform-specific Tauri dependencies** — See the [Tauri prerequisites guide](https://v2.tauri.app/start/prerequisites/) for your OS
 
 <Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
+  Platform-specific Tauri dependencies vary by OS. On Linux this includes `libwebkit2gtk`, `libssl-dev`, and `libgtk-3-dev`. Consult the [Tauri prerequisites page](https://v2.tauri.app/start/prerequisites/) before proceeding.
 </Note>
+
+## Setup
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/rheactdev/daisy-invidious.git
+    cd daisy-invidious
+    ```
+  </Step>
+
+  <Step title="Set up environment variables">
+    Create a `.env` file inside `tauri-app/`:
+
+    ```env tauri-app/.env
+    VITE_APPWRITE_ENDPOINT=https://your-appwrite-instance.com/v1
+    VITE_APPWRITE_PROJECT_ID=your-project-id
+    VITE_APPWRITE_PROJECT_NAME=your-project-name
+    VITE_APPWRITE_BUCKET_ID=your-bucket-id
+    VITE_COMPANION_SECRET_KEY=your-companion-secret
+    VITE_RXDB_PASSWORD=your-encryption-password
+    ```
+
+    <Note>
+      The Appwrite variables (`VITE_APPWRITE_*`) are only required for cloud sync. You can set them to placeholder values if you want local-only mode. `VITE_COMPANION_SECRET_KEY` and `VITE_RXDB_PASSWORD` are required even without cloud sync.
+    </Note>
+
+    See the [Configuration](/configuration) page for a full description of each variable.
+  </Step>
+
+  <Step title="Build the companion binary">
+    The Invidious Companion is a Deno/Hono server that DaisyTube bundles as a native sidecar binary. Compile it and copy it to the expected location:
+
+    ```bash
+    cd invidious-companion
+    deno task compile
+    cp invidious-companion ../tauri-app/src-tauri/binaries/invidious-companion-$(rustc -vV | grep host | cut -d' ' -f2)
+    ```
+
+    <Tip>
+      The binary name must include the target triple. The command above uses `rustc -vV` to determine the correct triple automatically (e.g., `x86_64-unknown-linux-gnu` or `aarch64-apple-darwin`).
+    </Tip>
+  </Step>
+
+  <Step title="Install dependencies and run">
+    ```bash
+    cd tauri-app
+    pnpm install
+    pnpm tauri dev
+    ```
+
+    Tauri will start the Vite dev server on `http://localhost:1420`, launch the Rust native process, and spawn the companion sidecar. The companion health check polls `/healthz` up to 30 times (one per second) before declaring a failure.
+  </Step>
+</Steps>
+
+## Development scripts
+
+| Command | Description |
+|---|---|
+| `pnpm tauri dev` | Start the full app in development mode (Vite + Tauri + companion) |
+| `pnpm tauri build` | Build a production bundle for your platform |
+| `pnpm dev` | Vite dev server only — runs at `http://localhost:1420` |
+| `pnpm build` | TypeScript type check + Vite production build |
+| `pnpm preview` | Preview the production Vite build in a browser |
+
+## Recommended IDE setup
+
+- [VS Code](https://code.visualstudio.com/) with the [Tauri extension](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) for Rust/Tauri integration
+- [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer) for Rust language support

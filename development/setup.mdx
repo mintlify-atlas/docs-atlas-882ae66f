@@ -1,0 +1,96 @@
+---
+title: "Set up a complete DaisyTube development environment"
+description: "Install prerequisites, clone the repository, configure environment variables, and run DaisyTube in development mode with the companion sidecar."
+---
+
+DaisyTube requires a few tools across three runtimes — Node.js for the frontend, Rust for the Tauri shell, and Deno for the Invidious Companion. Once these are in place, the full development environment starts with a single command.
+
+## Prerequisites
+
+Install the following before continuing:
+
+- **[Node.js 20+](https://nodejs.org/)** — JavaScript runtime for the frontend toolchain
+- **[pnpm 9+](https://pnpm.io/)** — Package manager used by the Tauri app
+- **[Rust (latest stable)](https://rustup.rs/)** — Required by Tauri to compile the native shell
+- **[Deno](https://deno.com/)** — Required to compile the Invidious Companion from source
+- **[Platform-specific Tauri dependencies](https://v2.tauri.app/start/prerequisites/)** — WebKit, C build tools, and other system packages vary by OS
+
+## Setup
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/rheactdev/daisy-invidious.git
+    cd daisy-invidious
+    ```
+  </Step>
+
+  <Step title="Create the environment file">
+    Create a `.env` file inside `tauri-app/` with the following variables:
+
+    ```env
+    VITE_APPWRITE_ENDPOINT=https://your-appwrite-instance.com/v1
+    VITE_APPWRITE_PROJECT_ID=your-project-id
+    VITE_APPWRITE_PROJECT_NAME=your-project-name
+    VITE_APPWRITE_BUCKET_ID=your-bucket-id
+    VITE_COMPANION_SECRET_KEY=your-companion-secret
+    VITE_RXDB_PASSWORD=your-encryption-password
+    ```
+
+    | Variable | Purpose |
+    | --- | --- |
+    | `VITE_APPWRITE_ENDPOINT` | Appwrite server URL |
+    | `VITE_APPWRITE_PROJECT_ID` | Appwrite project ID |
+    | `VITE_APPWRITE_PROJECT_NAME` | Appwrite project name |
+    | `VITE_APPWRITE_BUCKET_ID` | Appwrite Storage bucket for avatars |
+    | `VITE_COMPANION_SECRET_KEY` | Auth key shared with the companion sidecar |
+    | `VITE_RXDB_PASSWORD` | Encryption password for the local RxDB database |
+
+    <Note>
+      `VITE_COMPANION_SECRET_KEY` must match the `SERVER_SECRET_KEY` environment variable used by the companion process. Use a strong random string in production.
+    </Note>
+  </Step>
+
+  <Step title="Build the companion binary">
+    Compile the Invidious Companion from source using Deno, then copy the resulting binary into the Tauri sidecar location:
+
+    ```bash
+    cd invidious-companion
+    deno task compile
+    cp invidious-companion ../tauri-app/src-tauri/binaries/invidious-companion-$(rustc -vV | grep host | cut -d' ' -f2)
+    ```
+
+    The binary name includes the host target triple so Tauri can select the correct binary at runtime. See [companion](/development/companion) for more detail on the naming convention.
+  </Step>
+
+  <Step title="Install dependencies and start the app">
+    ```bash
+    cd tauri-app
+    pnpm install
+    pnpm tauri dev
+    ```
+
+    Tauri will start Vite on `http://localhost:1420`, compile the Rust shell, and launch the companion sidecar automatically. The app window opens once all three are ready.
+  </Step>
+</Steps>
+
+## Development scripts
+
+Run these commands from the `tauri-app/` directory:
+
+| Command | Description |
+| --- | --- |
+| `pnpm tauri dev` | Start the full app in development mode (Vite + Tauri + companion) |
+| `pnpm tauri build` | Build a production bundle |
+| `pnpm dev` | Start the Vite dev server only, without the Tauri shell |
+| `pnpm build` | Run TypeScript type check and Vite build |
+| `pnpm preview` | Serve the last Vite production build locally |
+
+<Note>
+  `pnpm dev` serves the frontend at `http://localhost:1420` without launching the native window or companion sidecar. Use it for rapid UI iteration when you do not need Tauri APIs.
+</Note>
+
+## Recommended IDE setup
+
+- [VS Code](https://code.visualstudio.com/) with the [Tauri extension](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) for `tauri.conf.json` schema support and run/debug integration
+- [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer) for Rust code in `src-tauri/`

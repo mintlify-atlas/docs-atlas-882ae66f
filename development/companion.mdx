@@ -1,0 +1,77 @@
+---
+title: "Develop and compile the Invidious Companion binary"
+description: "Run the companion standalone, compile it to a native binary, understand its API endpoints, and wire it into the Tauri build pipeline."
+---
+
+The Invidious Companion is a lightweight HTTP server built with [Hono](https://hono.dev/) running on [Deno](https://deno.com/). It acts as a local proxy between DaisyTube and YouTube, fetching DASH manifests and forwarding stream data. The `invidious-companion/` directory in the repository is a fork of the upstream [invidious-companion](https://github.com/iv-org/invidious-companion) project.
+
+## Standalone development
+
+All commands below are run from the `invidious-companion/` directory.
+
+| Command | Description |
+| --- | --- |
+| `SERVER_SECRET_KEY=CHANGEME deno task dev` | Start the server in dev mode with file watching |
+| `deno task compile` | Compile to a native binary for the current platform |
+| `deno task test` | Run the test suite |
+| `deno task format` | Format source files |
+| `deno task lint` | Lint source files |
+
+<Note>
+  `SERVER_SECRET_KEY` must be set when running the companion. In the Tauri app it is read from `VITE_COMPANION_SECRET_KEY` and injected automatically at sidecar startup.
+</Note>
+
+## Compiling for Tauri
+
+Tauri requires the companion binary to follow a specific naming convention that includes the Rust target triple:
+
+```
+invidious-companion-<target-triple>
+```
+
+To determine your current host triple and copy the binary in one step:
+
+```bash
+cp invidious-companion ../tauri-app/src-tauri/binaries/invidious-companion-$(rustc -vV | grep host | cut -d' ' -f2)
+```
+
+To inspect the target triple on its own:
+
+```bash
+rustc -vV | grep host | cut -d' ' -f2
+```
+
+<Tip>
+  Common target triples: `aarch64-apple-darwin` (Apple Silicon), `x86_64-apple-darwin` (Intel Mac), `x86_64-unknown-linux-gnu` (Linux), `x86_64-pc-windows-msvc` (Windows).
+</Tip>
+
+<Warning>
+  Always compile the companion on the same machine (or with the correct cross-compilation target) as the final bundle. Mismatched architecture triples will cause the sidecar to fail at launch.
+</Warning>
+
+## API endpoints
+
+The companion listens on port **8282** (hardcoded in `companion.ts`).
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/healthz` | Health check — returns a non-empty response when the server is ready |
+| `GET` | `/companion/api/manifest/dash/id/{videoId}?local=true` | Returns the DASH manifest XML for the given video ID |
+
+The app polls `/healthz` up to 30 times at one-second intervals after spawning the sidecar. If the companion does not respond within 30 seconds, startup fails with an error.
+
+## Environment variable
+
+| Variable | Description |
+| --- | --- |
+| `SERVER_SECRET_KEY` | Shared secret used to authenticate requests to the companion. Must match `VITE_COMPANION_SECRET_KEY` in the Tauri app's `.env` file. |
+
+## How the app manages the sidecar
+
+`companion.ts` handles the full lifecycle of the companion process:
+
+- **`startCompanion()`** — spawns the sidecar via `Command.sidecar("binaries/invidious-companion")`, passing `SERVER_SECRET_KEY` as an environment variable, then waits for the health check to succeed.
+- **`stopCompanion()`** — kills the child process on app exit.
+- **`getDashManifestUrl(videoId)`** — returns the full URL for the DASH manifest endpoint.
+
+The companion is never started more than once per session; subsequent calls to `startCompanion()` return immediately if the process is already running.

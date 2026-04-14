@@ -1,0 +1,141 @@
+---
+title: "Video playback: DASH streaming and custom controls"
+description: "DaisyTube uses dash.js with manifests from the Invidious Companion. Segments flow via stream://. Controls include PiP, speed presets, and SponsorBlock markers."
+---
+
+DaisyTube plays video through a multi-step pipeline: the bundled Invidious Companion sidecar generates a DASH manifest for each video, dash.js parses that manifest and requests media segments, and a custom Rust `stream://` protocol handler proxies those segment requests to YouTube's CDN with full Range header support for seeking. This design keeps all network traffic routed through the app, with no unproxied browser requests to YouTube.
+
+## Playback pipeline
+
+```mermaid
+flowchart LR
+    A[User selects video] --> B[Frontend requests DASH manifest]
+    B --> C[Companion sidecar\nlocalhost:8282]
+    C --> D[dash.js parses manifest]
+    D --> E[Segment requests via stream://]
+    E --> F[Rust stream:// handler\nreqwest + Range headers]
+    F --> G[YouTube CDN]
+```
+
+<Steps>
+  <Step title="Manifest request">
+    When the user navigates to `/watch/:videoId`, the app calls `getDashManifestUrl(videoId)` which constructs the URL:
+
+    ```
+    http://localhost:8282/companion/api/manifest/dash/id/{videoId}?local=true
+    ```
+
+    The companion sidecar — a bundled Deno + Hono binary — fetches the manifest from YouTube via the youtubei.js library and returns a DASH XML document.
+  </Step>
+  <Step title="dash.js initialisation">
+    The `VideoPlayer` component passes the manifest URL to dash.js 5. dash.js parses the manifest's `AdaptationSet` and `Representation` elements and selects the best quality level based on available bandwidth.
+  </Step>
+  <Step title="Segment proxying via stream://">
+    All segment URLs in the manifest are rewritten to use the `stream://` URI scheme. The Rust `stream://` protocol handler in `src-tauri/src/lib.rs` proxies every request to YouTube's servers, forwarding Range headers so that seeking works correctly without re-downloading the entire stream.
+  </Step>
+</Steps>
+
+<Note>
+  The companion sidecar starts automatically when the app launches and is stopped when the app closes. Startup health is verified by polling `http://localhost:8282/healthz` with up to 30 retries at one-second intervals.
+</Note>
+
+## Route
+
+| Path | Component |
+|---|---|
+| `/watch/:videoId` | `VideoPlayer` |
+
+## VideoDetails type
+
+The `getVideoDetails` function in `api.ts` returns a `VideoDetails` object. All fields are available inside the `VideoPlayer` component.
+
+<ResponseField name="title" type="string" required>
+  Video title.
+</ResponseField>
+
+<ResponseField name="videoId" type="string" required>
+  YouTube video ID used to construct manifest and segment URLs.
+</ResponseField>
+
+<ResponseField name="thumbnailUrl" type="string" required>
+  URL of the highest-quality video thumbnail. Used as the Media Session artwork image.
+</ResponseField>
+
+<ResponseField name="description" type="string" required>
+  Short video description from the YouTube API.
+</ResponseField>
+
+<ResponseField name="author" type="string" required>
+  Channel display name.
+</ResponseField>
+
+<ResponseField name="authorId" type="string" required>
+  YouTube channel ID. Used to navigate to the channel page.
+</ResponseField>
+
+<ResponseField name="authorAvatar" type="string" required>
+  URL of the channel avatar image.
+</ResponseField>
+
+<ResponseField name="lengthSeconds" type="number" required>
+  Total video duration in seconds.
+</ResponseField>
+
+<ResponseField name="viewCount" type="number" required>
+  Total view count as a raw integer.
+</ResponseField>
+
+<ResponseField name="dashManifestUrl" type="string" required>
+  Pre-constructed companion manifest URL. Equivalent to calling `getDashManifestUrl(videoId)`.
+</ResponseField>
+
+## Custom video controls
+
+The `VideoControlBar` component renders a fully custom control overlay that auto-hides after three seconds of inactivity.
+
+<CardGroup cols={2}>
+  <Card title="Playback" icon="play">
+    Play/pause toggle. Jump backward or forward by 10 seconds with the ±10s seek buttons.
+  </Card>
+  <Card title="Speed" icon="gauge">
+    Eight playback rate presets: 0.25×, 0.5×, 0.75×, 1×, 1.25×, 1.5×, 1.75×, 2×.
+  </Card>
+  <Card title="Volume" icon="volume-high">
+    Slider controls volume from 0 to 1. A mute toggle is also available. The slider reveals on hover.
+  </Card>
+  <Card title="Picture-in-Picture" icon="window">
+    Calls `video.requestPictureInPicture()` so the video floats above other windows in the OS PiP layer.
+  </Card>
+  <Card title="Fullscreen" icon="expand">
+    Calls `containerRef.requestFullscreen()` (DOM fullscreen) on the video container element. The control bar remains accessible while fullscreen is active.
+  </Card>
+  <Card title="SponsorBlock markers" icon="bookmark">
+    Colored segment markers are painted on the progress bar. Reaching a segment start time triggers an automatic seek to its end time.
+  </Card>
+</CardGroup>
+
+## Media Session API
+
+DaisyTube registers a `MediaSession` handler so the operating system can control playback from the lock screen, system tray, or Bluetooth media buttons.
+
+```typescript
+navigator.mediaSession.metadata = new MediaMetadata({
+  title: details.title,
+  artist: details.author,
+  artwork: thumb ? [{ src: thumb, sizes: "512x512", type: "image/jpeg" }] : [],
+});
+
+navigator.mediaSession.setActionHandler("play", () => video.play());
+navigator.mediaSession.setActionHandler("pause", () => video.pause());
+navigator.mediaSession.setActionHandler("seekbackward", (evt) => {
+  video.currentTime = Math.max(0, video.currentTime - (evt.seekOffset ?? 10));
+});
+navigator.mediaSession.setActionHandler("seekforward", (evt) => {
+  video.currentTime = Math.min(video.duration, video.currentTime + (evt.seekOffset ?? 10));
+});
+navigator.mediaSession.setActionHandler("seekto", (evt) => {
+  if (evt.seekTime != null) video.currentTime = evt.seekTime;
+});
+```
+
+The handlers mirror the on-screen controls. Position state is also updated on `timeupdate` so the OS lock screen scrubber tracks the current playback position accurately.

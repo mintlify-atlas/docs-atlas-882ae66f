@@ -1,0 +1,85 @@
+{
+  "projectType": "frontend",
+  "projectName": "DaisyTube",
+  "projectDescription": "A privacy-respecting YouTube desktop client built with Tauri 2, React 19, and a bundled Invidious Companion sidecar for ad-free, encrypted, cross-platform video playback.",
+  "theme": "willow",
+  "primaryColor": "#94cb04",
+  "lightColor": "#545454",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "configuration"
+            ]
+          },
+          {
+            "group": "Core Features",
+            "pages": [
+              "features/video-playback",
+              "features/subscriptions",
+              "features/sponsorblock",
+              "features/cloud-sync"
+            ]
+          },
+          {
+            "group": "Architecture",
+            "pages": [
+              "architecture/overview",
+              "architecture/companion-sidecar",
+              "architecture/stream-protocol",
+              "architecture/database"
+            ]
+          },
+          {
+            "group": "Development",
+            "pages": [
+              "development/setup",
+              "development/building",
+              "development/companion"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Privacy-preserving YouTube search and playback via Innertube (youtubei.js)",
+    "DASH adaptive streaming with dash.js and full seeking support",
+    "Custom video controls: playback speed, Picture-in-Picture, fullscreen, auto-hide",
+    "SponsorBlock integration with hash-prefix privacy and colored progress bar markers",
+    "Channel subscriptions with encrypted local RxDB (IndexedDB + CryptoJS)",
+    "Subscription feed aggregating latest videos from all subscribed channels",
+    "Appwrite-powered cloud auth with bidirectional subscription sync",
+    "Invidious Companion sidecar auto-launched via Tauri shell plugin",
+    "Custom stream:// URI scheme in Rust for proxied video streaming with Range header support",
+    "Everforest theme built on daisyUI 5 + Tailwind CSS 4",
+    "Media Session API for OS-level media controls",
+    "3D CSS hover effects on video cards"
+  ],
+  "publicApiSurface": [
+    "searchVideos(query: string): Promise<VideoResult[]>",
+    "getVideoDetails(videoId: string): Promise<VideoDetails>",
+    "getChannelVideos(channelId: string): Promise<VideoResult[]>",
+    "getDatabase(): Promise<RxDatabase<DatabaseCollections>>",
+    "syncSubscriptions(userId: string): Promise<void>",
+    "startCompanion(): Promise<void>",
+    "stopCompanion(): Promise<void>",
+    "getDashManifestUrl(videoId: string): string",
+    "getSegments(videoId: string): Promise<SponsorSegment[]>",
+    "login(email, password): Promise<Models.User>",
+    "signup(email, password, name): Promise<Models.User>",
+    "logout(): Promise<void>",
+    "getCloudSubscriptions(): Promise<CloudSubscription[]>",
+    "uploadAvatar(file: File, userId: string): Promise<string>",
+    "proxy_fetch (Tauri command): fetch URL via Rust/reqwest",
+    "proxy_request (Tauri command): full HTTP proxy with headers and body",
+    "stream:// URI scheme: proxies video segment requests with Range header forwarding"
+  ]
+}

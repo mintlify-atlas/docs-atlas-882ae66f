@@ -1,0 +1,89 @@
+---
+title: "Build a DaisyTube release bundle for all platforms"
+description: "Produce a production-ready bundle for macOS, Windows, or Linux, including bundle targets, output locations, and companion binary requirements."
+---
+
+A production build compiles the Rust shell, type-checks and bundles the frontend, and packages everything into a platform-native installer. The Invidious Companion binary must be present in the sidecar directory before the build starts.
+
+## Prerequisites
+
+Before running the build command, make sure the companion binary has been compiled and placed in the correct location:
+
+```bash
+cd invidious-companion
+deno task compile
+cp invidious-companion ../tauri-app/src-tauri/binaries/invidious-companion-$(rustc -vV | grep host | cut -d' ' -f2)
+```
+
+<Warning>
+  The companion binary must match the target architecture triple. A binary compiled for `aarch64-apple-darwin` cannot be bundled into an `x86_64-apple-darwin` release. Always compile on the target machine, or use a cross-compilation toolchain.
+</Warning>
+
+## Build command
+
+Run the following from the `tauri-app/` directory:
+
+```bash
+pnpm tauri build
+```
+
+Tauri runs `pnpm build` (TypeScript check + Vite bundle) as a `beforeBuildCommand`, then compiles the Rust crate in release mode, and finally packages the output into platform installers.
+
+## Output location
+
+Finished bundles are written to:
+
+```
+tauri-app/src-tauri/target/release/bundle/
+```
+
+## Bundle targets
+
+`tauri.conf.json` sets `"targets": "all"`, which produces every installer format supported by the current platform:
+
+<Tabs>
+  <Tab title="macOS">
+    - `.dmg` disk image with a pre-configured window layout (app icon at `x: 180, y: 170`; Applications folder shortcut at `x: 480, y: 170`; window size `660 × 400`)
+    - `.app` bundle inside the DMG
+  </Tab>
+  <Tab title="Windows">
+    - NSIS installer (`.exe`)
+    - MSI installer (`.msi`)
+  </Tab>
+  <Tab title="Linux">
+    - AppImage (`.AppImage`) — portable, no installation required
+    - Debian package (`.deb`)
+  </Tab>
+</Tabs>
+
+## App metadata
+
+These values come directly from `tauri.conf.json`:
+
+| Field | Value |
+| --- | --- |
+| Product name | `DaisyTube` |
+| Version | `0.1.0` |
+| Bundle identifier | `com.patchshifter.daisytube` |
+| Dev URL | `http://localhost:1420` |
+| Frontend dist | `../dist` |
+
+## External binary requirement
+
+`tauri.conf.json` declares the companion as an `externalBin`:
+
+```json
+"externalBin": [
+  "binaries/invidious-companion"
+]
+```
+
+Tauri expects a file at `src-tauri/binaries/invidious-companion-<target-triple>` at bundle time. If the file is missing, the build will fail. See [companion](/development/companion) for instructions on compiling and naming the binary.
+
+## Frontend build step
+
+`pnpm build` runs `tsc && vite build`. TypeScript compilation errors will abort the build before the Rust crate is compiled. Fix all type errors before attempting a production build.
+
+<Tip>
+  Run `pnpm build` on its own first to confirm the TypeScript check passes before invoking the full `pnpm tauri build` pipeline.
+</Tip>

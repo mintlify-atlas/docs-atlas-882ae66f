@@ -1,97 +1,54 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "DaisyTube: privacy-respecting YouTube desktop client"
+description: "DaisyTube is a privacy-first YouTube desktop app built with Tauri 2 and React 19. Watch ad-free, store subscriptions encrypted locally, and sync via Appwrite."
 ---
 
-## Setting up
+DaisyTube is a privacy-respecting YouTube desktop client that lets you search, watch, and subscribe to YouTube channels without tracking or ads. Built on Tauri 2 (Rust) and React 19 (TypeScript), it bundles its own Invidious Companion sidecar to fetch video manifests, then proxies all video segments through a custom `stream://` protocol handler in Rust — keeping your viewing activity private.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Install prerequisites, build the companion, and run DaisyTube in minutes
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Configuration" icon="gear" href="/configuration">
+    Set up environment variables for Appwrite, encryption, and companion auth
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Video Playback" icon="play" href="/features/video-playback">
+    DASH adaptive streaming, custom controls, and Picture-in-Picture
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Subscriptions" icon="rss" href="/features/subscriptions">
+    Subscribe to channels, browse your feed, and manage local encrypted data
   </Card>
-</Columns>
+  <Card title="SponsorBlock" icon="shield" href="/features/sponsorblock">
+    Auto-skip sponsors, intros, and outros with privacy-preserving lookups
+  </Card>
+  <Card title="Cloud Sync" icon="cloud" href="/features/cloud-sync">
+    Sync subscriptions across devices via Appwrite with bidirectional conflict resolution
+  </Card>
+</CardGroup>
 
-## Create beautiful pages
+## What makes DaisyTube different
 
-Everything you need to create world-class documentation.
+DaisyTube is not a web wrapper. Every network request to YouTube goes through the Rust backend — either via the `proxy_request` Tauri command or the `stream://` URI scheme — so the webview never talks to YouTube directly. This gives you:
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+- **No ads or tracking pixels** — all traffic is routed through your own process
+- **Encrypted local storage** — channel IDs, names, and thumbnails are encrypted at rest using CryptoJS with a password you control
+- **SponsorBlock with hash-prefix privacy** — only the first 4 characters of a SHA-256 hash are sent to the SponsorBlock API
+- **Optional cloud sync** — sign in with Appwrite to sync subscriptions across devices; local-only mode works without an account
 
-## Need inspiration?
+## Tech stack at a glance
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+| Layer | Technology |
+|---|---|
+| Desktop framework | Tauri 2 (Rust) |
+| Frontend | React 19 + TypeScript 5.8 |
+| Build tool | Vite 7 |
+| UI | daisyUI 5 + Tailwind CSS 4 |
+| Video player | dash.js 5 |
+| YouTube API | youtubei.js 17 |
+| Local database | RxDB 17 + IndexedDB + CryptoJS |
+| Cloud backend | Appwrite |
+| Companion server | Deno + Hono |
+
+## License
+
+DaisyTube is released under the [GNU GPLv3](https://github.com/rheactdev/daisy-invidious/blob/main/LICENSE).

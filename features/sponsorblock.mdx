@@ -1,0 +1,114 @@
+---
+title: "SponsorBlock: privacy-preserving segment auto-skip"
+description: "DaisyTube sends only a 4-char SHA-256 hash prefix to the SponsorBlock API. Segments are filtered client-side and sponsors, intros, and outros are auto-skipped."
+---
+
+DaisyTube integrates with [SponsorBlock](https://sponsor.ajay.app/) to automatically skip unwanted segments — sponsors, self-promotion, interaction reminders, intros, outros, and non-music sections. The implementation uses a privacy-preserving hash prefix approach so the SponsorBlock API never learns which specific video you are watching.
+
+## Privacy approach
+
+Sending the raw video ID to the SponsorBlock API would reveal exactly which video you are watching. DaisyTube avoids this by using a k-anonymity lookup:
+
+<Steps>
+  <Step title="Hash the video ID">
+    The video ID is hashed with SHA-256 using the Web Crypto API:
+
+    ```typescript
+    const hash = await sha256Hex(videoId);
+    // e.g. "a3f2..." (64 hex chars)
+    ```
+  </Step>
+  <Step title="Send only the first 4 characters">
+    Only the first 4 characters of the hash are sent to the API. The server returns all segments for every video whose ID hash starts with those 4 characters.
+
+    ```
+    GET https://sponsor.ajay.app/api/skipSegments/{prefix}
+        ?categories=["sponsor","selfpromo","interaction","intro","outro","music_offtopic"]
+    ```
+  </Step>
+  <Step title="Filter client-side">
+    The response contains entries for many different videos. DaisyTube filters the list client-side to find the entry whose `videoID` field exactly matches the current video ID:
+
+    ```typescript
+    const match = allResults.find((r) => r.videoID === videoId);
+    return match?.segments ?? [];
+    ```
+  </Step>
+</Steps>
+
+<Info>
+  With a 4-character hex prefix there are 65,536 possible buckets. Each lookup reveals only that the watched video falls into one of those buckets, not which video it is.
+</Info>
+
+## Skipped categories
+
+The following categories are skipped by default. All six are passed in the `categories` query parameter of every lookup.
+
+<CardGroup cols={2}>
+  <Card title="Sponsor" icon="badge-dollar-sign">
+    Paid promotion segments explicitly marked as sponsored content. Progress bar color: `#00d400`.
+  </Card>
+  <Card title="Self-Promotion" icon="megaphone">
+    Unpaid promotion of the creator's own content, merchandise, or crowdfunding. Progress bar color: `#ffff00`.
+  </Card>
+  <Card title="Interaction" icon="hand-pointer">
+    Requests to like, subscribe, follow, or engage with the channel. Progress bar color: `#cc00ff`.
+  </Card>
+  <Card title="Intro" icon="circle-play">
+    Recurring intro animations or title cards at the start of videos. Progress bar color: `#00ffff`.
+  </Card>
+  <Card title="Outro" icon="circle-stop">
+    Endcards and subscribe reminders at the end of videos. Progress bar color: `#0202ed`.
+  </Card>
+  <Card title="Non-Music" icon="music">
+    Non-music sections in otherwise music-focused videos, such as talking segments. Progress bar color: `#ff9900`.
+  </Card>
+</CardGroup>
+
+## Category display colors
+
+Each category has a label and an associated color used for the progress bar markers and the segment tooltip. These values are exported from `sponsorblock.ts` as `CATEGORY_INFO`:
+
+```typescript sponsorblock.ts
+export const CATEGORY_INFO: Record<string, { label: string; color: string }> = {
+  sponsor:        { label: "Sponsor",        color: "#00d400" },
+  selfpromo:      { label: "Self-Promotion", color: "#ffff00" },
+  interaction:    { label: "Interaction",    color: "#cc00ff" },
+  intro:          { label: "Intro",          color: "#00ffff" },
+  outro:          { label: "Outro",          color: "#0202ed" },
+  music_offtopic: { label: "Non-Music",      color: "#ff9900" },
+};
+```
+
+| Category | Label | Marker color |
+|---|---|---|
+| `sponsor` | Sponsor | `#00d400` |
+| `selfpromo` | Self-Promotion | `#ffff00` |
+| `interaction` | Interaction | `#cc00ff` |
+| `intro` | Intro | `#00ffff` |
+| `outro` | Outro | `#0202ed` |
+| `music_offtopic` | Non-Music | `#ff9900` |
+
+## Progress bar markers
+
+The `VideoControlBar` component paints a colored marker on the seek bar for each segment returned by the API. The marker's horizontal position and width correspond to the segment's start and end times relative to the total video duration. Hovering a marker shows the category label as a tooltip.
+
+When playback reaches a segment's start time, the player automatically seeks to the segment's end time (`video.currentTime = segment[1]`).
+
+## SponsorSegment type
+
+<ResponseField name="segment" type="number[]" required>
+  A two-element array `[startTime, endTime]` in seconds.
+</ResponseField>
+
+<ResponseField name="category" type="string" required>
+  One of the six skip categories: `sponsor`, `selfpromo`, `interaction`, `intro`, `outro`, `music_offtopic`.
+</ResponseField>
+
+<ResponseField name="UUID" type="string" required>
+  Unique identifier assigned by the SponsorBlock database for this specific submission.
+</ResponseField>
+
+<ResponseField name="actionType" type="string" required>
+  The action to take when the segment is reached. Always `skip` for the categories DaisyTube requests.
+</ResponseField>

@@ -1,0 +1,186 @@
+---
+title: "stream:// Rust URI scheme for video segment proxying"
+description: "How the Rust-registered stream:// protocol intercepts dash.js segment requests, forwards Range headers to YouTube CDN, and streams bytes back to the webview."
+---
+
+The `stream://` URI scheme is a custom Tauri protocol handler registered in Rust that acts as a transparent proxy between dash.js running in the webview and YouTube's CDN servers. It exists because the webview's JavaScript context cannot make cross-origin requests to YouTube CDN URLs directly — browser security policies block them. By routing all segment requests through a Rust-controlled URI scheme, the app gains full control over request headers (including `Range` for seeking), avoids CORS issues entirely, and ensures no video traffic bypasses the Rust layer.
+
+## How it works
+
+<Steps>
+  <Step title="Companion returns segment URLs in the DASH manifest">
+    When the video player calls `getDashManifestUrl(videoId)`, the Invidious Companion returns a DASH XML manifest containing the actual YouTube CDN segment URLs (because `?local=true` was specified).
+  </Step>
+  <Step title="Companion returns direct CDN URLs in the manifest">
+    Because `?local=true` was specified in the manifest request, the companion embeds direct YouTube CDN segment URLs in the DASH manifest XML rather than routing them through an intermediate proxy. These URLs point to `googlevideo.com` or similar CDN endpoints.
+  </Step>
+  <Step title="dash.js requests segments; stream:// intercepts them">
+    dash.js parses the manifest and requests each segment URL. The Tauri `stream://` URI scheme is registered as a protocol handler, so requests to `stream://localhost/{encoded-url}` are intercepted by the Rust handler before they reach the network layer. dash.js issues these requests including `Range` headers when seeking within the video.
+  </Step>
+  <Step title="Rust handler decodes the URL and proxies the request">
+    The registered `stream` URI scheme handler in `lib.rs` strips the `stream://localhost/` prefix, URL-decodes the remainder to recover the original CDN URL, and makes a `reqwest::get` to that URL. If a `Range` header was present in the incoming request it is forwarded verbatim.
+  </Step>
+  <Step title="Response headers and bytes are forwarded back">
+    The handler forwards `content-type`, `content-length`, `content-range`, and `accept-ranges` from the CDN response. It adds `access-control-allow-origin: *` to satisfy the webview's CORS check, then writes the response body bytes back to the responder.
+  </Step>
+</Steps>
+
+## Rust implementation
+
+The full protocol handler is registered in `lib.rs` inside the `run()` function:
+
+```rust lib.rs
+.register_asynchronous_uri_scheme_protocol("stream", |_ctx, request, responder| {
+    tauri::async_runtime::spawn(async move {
+        let uri = request.uri().to_string();
+        // URL is encoded after "stream://localhost/"
+        let video_url = match uri.strip_prefix("stream://localhost/") {
+            Some(encoded) => {
+                urlencoding::decode(encoded)
+                    .unwrap_or_default()
+                    .into_owned()
+            }
+            None => {
+                let resp = tauri::http::Response::builder()
+                    .status(400)
+                    .body(b"Bad request".to_vec())
+                    .unwrap();
+                responder.respond(resp);
+                return;
+            }
+        };
+
+        let client = build_reqwest_client();
+        let mut req = client.get(&video_url);
+
+        // Forward Range header for video seeking
+        if let Some(range) = request.headers().get("range") {
+            if let Ok(range_str) = range.to_str() {
+                req = req.header("Range", range_str);
+            }
+        }
+
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                let resp = tauri::http::Response::builder()
+                    .status(502)
+                    .body(format!("Proxy error: {}", e).into_bytes())
+                    .unwrap();
+                responder.respond(resp);
+                return;
+            }
+        };
+
+        let status = resp.status().as_u16();
+        let mut builder = tauri::http::Response::builder().status(status);
+
+        // Forward essential headers for video playback
+        for key in &[
+            "content-type",
+            "content-length",
+            "content-range",
+            "accept-ranges",
+        ] {
+            if let Some(val) = resp.headers().get(*key) {
+                if let Ok(v) = val.to_str() {
+                    builder = builder.header(*key, v);
+                }
+            }
+        }
+
+        // Allow cross-origin access from the webview
+        builder = builder.header("access-control-allow-origin", "*");
+
+        match resp.bytes().await {
+            Ok(bytes) => {
+                responder.respond(builder.body(bytes.to_vec()).unwrap());
+            }
+            Err(e) => {
+                let resp = tauri::http::Response::builder()
+                    .status(502)
+                    .body(format!("Body read error: {}", e).into_bytes())
+                    .unwrap();
+                responder.respond(resp);
+            }
+        }
+    });
+})
+```
+
+The handler is asynchronous (`register_asynchronous_uri_scheme_protocol`) so it does not block the Tauri event loop while waiting for CDN responses.
+
+## URL format
+
+```
+stream://localhost/{url-encoded-segment-url}
+```
+
+The segment URL must be percent-encoded. The Rust handler uses the `urlencoding` crate to decode it before sending the upstream request.
+
+<Note>
+  The `reqwest` client used by the stream handler is built with a Chrome-compatible `User-Agent` header. YouTube's CDN checks the user agent and may return errors for requests that look like raw HTTP clients.
+</Note>
+
+## Other Tauri proxy commands
+
+Two additional Tauri commands in `lib.rs` handle general HTTP proxying outside of video segments.
+
+### proxy_request
+
+Used by the Innertube client (`api.ts`) for all YouTube search and metadata API calls. Supports all HTTP methods, arbitrary request headers, and an optional string body. Returns status code, response headers, and body as a structured `ProxyResponse`.
+
+```rust lib.rs
+#[tauri::command]
+async fn proxy_request(
+    url: String,
+    method: String,
+    headers: HashMap<String, String>,
+    body: Option<String>,
+) -> Result<ProxyResponse, String> {
+    let client = build_reqwest_client();
+
+    let mut req = match method.to_uppercase().as_str() {
+        "POST" => client.post(&url),
+        "PUT" => client.put(&url),
+        "DELETE" => client.delete(&url),
+        "PATCH" => client.patch(&url),
+        "HEAD" => client.head(&url),
+        _ => client.get(&url),
+    };
+
+    for (key, value) in &headers {
+        req = req.header(key.as_str(), value.as_str());
+    }
+
+    if let Some(b) = body {
+        req = req.body(b);
+    }
+
+    let resp = req.send().await.map_err(|e| format!("Request failed: {}", e))?;
+    // ... serialize status, headers, body
+}
+```
+
+### proxy_fetch
+
+A simpler GET-only command used by `waitForReady()` in `companion.ts` to poll the companion's `/healthz` endpoint. Returns the response body as a plain string and propagates HTTP errors.
+
+```rust lib.rs
+#[tauri::command]
+async fn proxy_fetch(url: String) -> Result<String, String> {
+    let resp = reqwest::get(&url)
+        .await
+        .map_err(|e| format!("Request failed for {}: {}", url, e))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("HTTP {} from {}: {}", status.as_u16(), url, body));
+    }
+    resp.text().await.map_err(|e| format!("Body read failed: {}", e))
+}
+```
+
+<Tip>
+  Both commands are registered with `tauri::generate_handler![proxy_fetch, proxy_request]` and declared in the Tauri capabilities file so the webview is permitted to invoke them.
+</Tip>
